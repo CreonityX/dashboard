@@ -15,12 +15,14 @@ export type ApiError = {
   status: number;
   code: string;
   message: string;
+  retryAfter?: number;
   issues?: ReadonlyArray<{ path: ReadonlyArray<string>; message: string }>;
 };
 
 export class ApiCallError extends Error {
   readonly status: number;
   readonly code: string;
+  readonly retryAfter?: number;
   readonly issues?: ApiError["issues"];
 
   constructor(err: ApiError) {
@@ -28,8 +30,37 @@ export class ApiCallError extends Error {
     this.name = "ApiCallError";
     this.status = err.status;
     this.code = err.code;
+    if (err.retryAfter !== undefined) this.retryAfter = err.retryAfter;
     if (err.issues) this.issues = err.issues;
   }
+}
+
+function parseRetryAfter(headers: Headers): number | undefined {
+  const raw = headers.get("retry-after") ?? headers.get("x-ratelimit-reset");
+  if (!raw) return undefined;
+  const num = Number(raw);
+  if (Number.isFinite(num) && num > 0) {
+    // Handle Unix epoch seconds vs relative TTL seconds (e.g. Fastify sends 900)
+    const seconds = num > 1_000_000_000 ? num - Math.floor(Date.now() / 1000) : num;
+    return seconds > 0 ? Math.ceil(seconds) : undefined;
+  }
+  const dateMs = Date.parse(raw);
+  if (Number.isFinite(dateMs)) {
+    const diff = Math.ceil((dateMs - Date.now()) / 1000);
+    return diff > 0 ? diff : undefined;
+  }
+  return undefined;
+}
+
+function formatRateLimitMessage(retryAfter?: number): string {
+  if (retryAfter && retryAfter > 0) {
+    if (retryAfter >= 60) {
+      const mins = Math.ceil(retryAfter / 60);
+      return `Too many requests. Please wait about ${mins} minute${mins === 1 ? "" : "s"} and try again.`;
+    }
+    return `Too many requests. Please wait ${retryAfter} seconds and try again.`;
+  }
+  return "Too many requests. Please wait a few minutes and try again.";
 }
 
 type Init = Omit<RequestInit, "body" | "headers"> & {
@@ -80,14 +111,30 @@ export async function apiFetch<T>(path: string, init: Init = {}): Promise<T> {
 
   if (!res.ok) {
     const err = data as {
-      error?: { code?: string; message?: string; issues?: ApiError["issues"] };
+      error?: string | { code?: string; message?: string; issues?: ApiError["issues"] };
+      message?: string;
     } | null;
+    const nestedError =
+      err && typeof err.error === "object" && err.error !== null ? err.error : undefined;
+    const retryAfter = res.status === 429 ? parseRetryAfter(res.headers) : undefined;
+    const topLevelMessage =
+      typeof err?.message === "string" && err.message.trim() ? err.message : undefined;
+    const code =
+      nestedError?.code ??
+      (res.status === 429 ? "RATE_LIMITED" : undefined) ??
+      (typeof err?.error === "string" && err.error.trim() ? err.error : "HTTP_ERROR");
+    const message =
+      nestedError?.message ??
+      topLevelMessage ??
+      (res.status === 429
+        ? formatRateLimitMessage(retryAfter)
+        : `Request failed with status ${res.status}`);
     throw new ApiCallError({
       status: res.status,
-      code: err?.error?.code ?? "HTTP_ERROR",
-      message:
-        err?.error?.message ?? `Request failed with status ${res.status}`,
-      ...(err?.error?.issues ? { issues: err.error.issues } : {}),
+      code,
+      message,
+      ...(retryAfter !== undefined ? { retryAfter } : {}),
+      ...(nestedError?.issues ? { issues: nestedError.issues } : {}),
     });
   }
   return data as T;

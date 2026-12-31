@@ -1,3 +1,4 @@
+import { cache } from "react"
 import { redirect } from "next/navigation"
 import { cookies } from "next/headers"
 import { me as apiMe, type Me } from "@/lib/api"
@@ -60,7 +61,7 @@ export async function AuthBootstrap({ pathname, children }: { pathname: string; 
   return <AuthProvider value={me}>{children}</AuthProvider>
 }
 
-async function fetchMe(): Promise<Me | null> {
+export const getCurrentUser = cache(async function fetchMe(): Promise<Me | null> {
   const jar = await cookies()
   const access = jar.get("creonity_auth")?.value
   if (!access) return null
@@ -72,7 +73,9 @@ async function fetchMe(): Promise<Me | null> {
     // will guide the user to refresh.
     return null
   }
-}
+})
+
+const fetchMe = getCurrentUser
 
 function isPublicPath(pathname: string): boolean {
   return PUBLIC_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`))

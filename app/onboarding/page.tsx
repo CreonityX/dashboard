@@ -1,6 +1,7 @@
 import { cookies } from "next/headers"
 import { redirect } from "next/navigation"
-import { onboardingStatus as apiOnboardingStatus, me as apiMe } from "@/lib/api"
+import { onboardingStatus as apiOnboardingStatus } from "@/lib/api"
+import { getCurrentUser } from "@/app/_bootstrap"
 import { OnboardingProvider } from "@/context/onboarding-context"
 import { OnboardingShell } from "@/components/onboarding/onboarding-shell"
 import type { Metadata } from "next"
@@ -30,12 +31,8 @@ export default async function OnboardingPage() {
   const cookieHeader = jar.getAll().map((c) => `${c.name}=${c.value}`).join("; ")
   if (!cookieHeader) redirect("/login")
 
-  let me
-  try {
-    me = await apiMe(cookieHeader)
-  } catch {
-    redirect("/login")
-  }
+  const me = await getCurrentUser()
+  if (!me) redirect("/login")
   if (me.account_type !== "creator") redirect("/")
   if (me.is_onboarding_complete) redirect("/")
 

@@ -9,7 +9,8 @@ import { FontAwesomeIcon } from "@fortawesome/react-fontawesome"
 import { faGoogle, faMeta, faApple } from "@fortawesome/free-brands-svg-icons"
 import { ArrowLeft, Eye, EyeOff } from "lucide-react"
 import { Icon } from "@iconify/react"
-import { loginAction, mfaLoginAction } from "@/app/actions/auth"
+import { loginAction, mfaLoginAction, setSessionAction } from "@/app/actions/auth"
+import { ApiCallError, login as apiLogin, mfaChallenge as apiMfaChallenge } from "@/lib/api"
 
 function OTPInput({ length = 6 }: { length?: number }) {
   return (
@@ -59,48 +60,110 @@ export function LoginForm() {
   const [showNewPassword, setShowNewPassword] = useState(false)
   const [showReenterPassword, setShowReenterPassword] = useState(false)
 
+  const formatClientAuthError = (err: ApiCallError, fallback401?: string): string => {
+    if (err.status === 401 && fallback401) return fallback401
+    if (err.status === 429) {
+      if (err.message && !err.message.startsWith("Request failed with status ")) {
+        return err.message
+      }
+      if (err.retryAfter && err.retryAfter > 0) {
+        if (err.retryAfter >= 60) {
+          const mins = Math.ceil(err.retryAfter / 60)
+          return `Too many login attempts. Please wait about ${mins} minute${mins === 1 ? "" : "s"} and try again.`
+        }
+        return `Too many login attempts. Please wait ${err.retryAfter} seconds and try again.`
+      }
+      return "Too many login attempts. Please wait a few minutes and try again."
+    }
+    return err.message
+  }
+
   const handleLoginSubmit = async (formData: FormData) => {
+    if (isLoading) return
     setIsLoading(true)
     setError(null)
     
-    const email = String(formData.get("email"))
-    const password = String(formData.get("password"))
+    const email = String(formData.get("email") ?? "").trim()
+    const password = String(formData.get("password") ?? "")
 
     try {
-      const result = await loginAction(email, password)
-      
-      if (result.success) {
-        if (result.mfa_required) {
+      // Call the API directly from the browser first so rate limiting keys on
+      // the user's real IP instead of the shared Cloudflare Worker egress IP.
+      const result = await apiLogin(email, password)
+
+      if ("mfa_required" in result) {
+        setMfaToken(result.mfa_token)
+        setAuthMode("mfa")
+        return
+      }
+
+      const session = await setSessionAction(result)
+      if (session.success) {
+        toast.success("Login Successful", { description: "Welcome back!" })
+        router.push("/")
+      } else {
+        setError(session.error || "Unable to start session. Please try again.")
+      }
+    } catch (err) {
+      if (err instanceof ApiCallError) {
+        setError(formatClientAuthError(err, "Invalid email or password."))
+        return
+      }
+      // Fall back to the server action only when a direct browser fetch fails
+      // (e.g. CORS mismatch in preview/local dev), never on HTTP errors like 429.
+      try {
+        const result = await loginAction(email, password)
+        if (result.success) {
+          toast.success("Login Successful", { description: "Welcome back!" })
+          router.push("/")
+        } else if (result.mfa_required) {
           setMfaToken(result.mfa_token)
           setAuthMode("mfa")
         } else {
-          toast.success("Login Successful", { description: "Welcome back!" })
-          router.push("/")
+          setError(result.error || "Invalid email or password.")
         }
-      } else {
-        setError(result.error || "Invalid email or password.")
+      } catch {
+        setError("An error occurred during login. Please try again.")
       }
-    } catch (e) {
-      setError("An error occurred during login. Please try again.")
     } finally {
       setIsLoading(false)
     }
   }
 
   const handleMfaSubmit = async (formData: FormData) => {
+    if (isLoading) return
     setIsLoading(true)
     setError(null)
     const code = Array.from({ length: 6 }).map((_, i) => formData.get(`otp-${i}`)).join("")
     try {
-      const result = await mfaLoginAction(mfaToken, code)
-      if (result.success) {
+      const tokens = await apiMfaChallenge(mfaToken, code)
+      const session = await setSessionAction(tokens)
+      if (session.success) {
         toast.success("Login Successful", { description: "Welcome back!" })
         router.push("/")
       } else {
-        setError(result.error || "Invalid verification code.")
+        setError(session.error || "Unable to start session. Please try again.")
       }
-    } catch (e) {
-      setError("An error occurred. Please try again.")
+    } catch (err) {
+      if (err instanceof ApiCallError) {
+        setError(
+          err.status === 422
+            ? "Invalid verification code."
+            : formatClientAuthError(err),
+        )
+        return
+      }
+      try {
+        const result = await mfaLoginAction(mfaToken, code)
+        if (result.success) {
+          toast.success("Login Successful", { description: "Welcome back!" })
+          router.push("/")
+        } else {
+          setError(result.error || "Invalid verification code.")
+        }
+      } catch {
+        setError("An error occurred. Please try again.")
+      }
     } finally {
       setIsLoading(false)
     }
@@ -155,6 +218,10 @@ export function LoginForm() {
         e.preventDefault()
         if (authMode === "login") {
           handleLoginSubmit(new FormData(e.currentTarget))
+          return
+        }
+        if (authMode === "mfa") {
+          handleMfaSubmit(new FormData(e.currentTarget))
           return
         }
         
@@ -231,7 +298,7 @@ export function LoginForm() {
               <p className="text-gray-500 dark:text-gray-400 text-[14px] mt-2">Enter the 6-digit code from your authenticator app.</p>
             </div>
             
-            <form action={handleMfaSubmit} className="flex flex-col gap-6">
+            <div className="flex flex-col gap-6">
               <div className="flex justify-center">
                 <OTPInput length={6} />
               </div>
@@ -251,7 +318,7 @@ export function LoginForm() {
                   Back to login
                 </button>
               </div>
-            </form>
+            </div>
           </div>
         )}
 
@@ -404,7 +471,7 @@ export function LoginForm() {
           </>
         )}
 
-        {authMode !== "forgot_success_options" && (
+        {authMode !== "forgot_success_options" && authMode !== "mfa" && (
           <button type="submit" disabled={isLoading} className="w-full flex items-center justify-center h-12 bg-[#0a0a0a] dark:bg-white text-white dark:text-[#0a0a0a] font-bold rounded-[14px] hover:opacity-90 transition-opacity disabled:opacity-50">
             {isLoading ? (
               <div className="h-5 w-5 animate-spin rounded-full border-2 border-current border-t-transparent" />
@@ -417,9 +484,9 @@ export function LoginForm() {
           </button>
         )}
         
-        {error && <p className="text-[13px] font-medium text-rose-500 text-center mt-2">{error}</p>}
+        {error && authMode !== "mfa" && <p className="text-[13px] font-medium text-rose-500 text-center mt-2">{error}</p>}
 
-        {authMode !== "login" && (
+        {authMode !== "login" && authMode !== "mfa" && (
           <div className="mt-8 text-center">
             <button 
               type="button" 

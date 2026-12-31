@@ -1,6 +1,5 @@
-import { cookies } from "next/headers"
 import { redirect } from "next/navigation"
-import { me as apiMe } from "@/lib/api"
+import { getCurrentUser } from "@/app/_bootstrap"
 import { VerifyEmailForm } from "@/components/auth/verify-email-form"
 
 /**
@@ -14,16 +13,8 @@ import { VerifyEmailForm } from "@/components/auth/verify-email-form"
  * the form just needs to dispatch { email, token } on submit.
  */
 export default async function VerifyEmailPage() {
-  const jar = await cookies()
-  const cookieHeader = jar.getAll().map((c) => `${c.name}=${c.value}`).join("; ")
-  if (!cookieHeader) redirect("/login")
-
-  let me
-  try {
-    me = await apiMe(cookieHeader)
-  } catch {
-    redirect("/login")
-  }
+  const me = await getCurrentUser()
+  if (!me) redirect("/login")
   if (me.is_email_verified) redirect("/")
 
   return <VerifyEmailForm email={me.email} />

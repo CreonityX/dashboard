@@ -64,6 +64,55 @@ async function clearTokenCookies(): Promise<void> {
   jar.delete(REFRESH_COOKIE)
 }
 
+// ── Session cookies (after browser-side login/MFA) ───────────────────────────
+
+function formatAuthError(err: ApiCallError, fallback401?: string): string {
+  if (err.status === 401 && fallback401) return fallback401
+  if (err.status === 429) {
+    if (err.message && !err.message.startsWith("Request failed with status ")) {
+      return err.message
+    }
+    if (err.retryAfter && err.retryAfter > 0) {
+      if (err.retryAfter >= 60) {
+        const mins = Math.ceil(err.retryAfter / 60)
+        return `Too many login attempts. Please wait about ${mins} minute${mins === 1 ? "" : "s"} and try again.`
+      }
+      return `Too many login attempts. Please wait ${err.retryAfter} seconds and try again.`
+    }
+    return "Too many login attempts. Please wait a few minutes and try again."
+  }
+  return err.message
+}
+
+export async function setSessionAction(
+  tokens: TokenPair,
+): Promise<{ success: true } | { success: false; error: string }> {
+  if (
+    !tokens ||
+    typeof tokens.access_token !== "string" ||
+    !tokens.access_token.trim() ||
+    typeof tokens.refresh_token !== "string" ||
+    !tokens.refresh_token.trim()
+  ) {
+    return { success: false, error: "Invalid session tokens." }
+  }
+  try {
+    // Reject forged/expired tokens before storing them as httpOnly cookies.
+    await apiMe(`${ACCESS_COOKIE}=${tokens.access_token}`)
+  } catch (err) {
+    if (err instanceof ApiCallError && err.status === 401) {
+      return { success: false, error: "Session verification failed. Please sign in again." }
+    }
+    // If the API is transiently unreachable/rate-limited, still store the
+    // freshly issued cookies so AuthBootstrap can validate on navigation.
+  }
+  await setTokenCookies({
+    access_token: tokens.access_token,
+    refresh_token: tokens.refresh_token,
+  })
+  return { success: true }
+}
+
 // ── Login ─────────────────────────────────────────────────────────────────────
 
 export type LoginResult =
@@ -84,7 +133,7 @@ export async function loginAction(email: string, password: string): Promise<Logi
       return {
         success: false,
         mfa_required: false,
-        error: err.status === 401 ? "Invalid email or password." : err.message,
+        error: formatAuthError(err, "Invalid email or password."),
         code: err.code,
       }
     }
@@ -105,7 +154,10 @@ export async function mfaLoginAction(mfaToken: string, totpCode: string): Promis
     return { success: true }
   } catch (err) {
     if (err instanceof ApiCallError) {
-      return { success: false, error: err.status === 422 ? "Invalid code. Please try again." : err.message }
+      return {
+        success: false,
+        error: err.status === 422 ? "Invalid code. Please try again." : formatAuthError(err),
+      }
     }
     return { success: false, error: "Unable to reach the server. Please try again." }
   }
