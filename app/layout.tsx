@@ -1,5 +1,6 @@
 import { Analytics } from '@vercel/analytics/next'
 import type { Metadata, Viewport } from 'next'
+import Script from 'next/script'
 import { headers } from 'next/headers'
 import './globals.css'
 import { AuthBootstrap } from './_bootstrap'
@@ -53,6 +54,8 @@ export default async function RootLayout({
   return (
     <html lang="en" suppressHydrationWarning>
       <body className="font-sans antialiased" suppressHydrationWarning>
+        <Script id="fullsession-site-id" strategy="beforeInteractive">{`window._fus_id="cus_myb7b30jf5y";`}</Script>
+        <Script src="https://emitter.fullsession.io/RTSessions.js" strategy="beforeInteractive" />
         <ThemeProvider
           attribute="class"
           defaultTheme="system"
